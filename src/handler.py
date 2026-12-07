@@ -12,6 +12,7 @@ validating input (src/validator.py), building the node graph
 Text-to-image only — Anima's open release takes no reference images.
 """
 
+import base64
 import logging
 import os
 import subprocess
@@ -27,7 +28,7 @@ from src import config, watchdog
 from src.comfy_client import ComfyClient, ComfyError, new_client_id
 from src.errors import InferenceError, ValidationError, format_error
 from src.model_link import ModelLinkError, link_model_cache
-from src.storage import download_extra_loras, upload_image
+from src.storage import download_extra_loras, download_ref_adapter, upload_image
 from src.validator import validate_input
 from src.workflow import CLIP_NAME, OUTPUT_NODE_ID, VAE_NAME, build_workflow, unet_name
 
@@ -42,6 +43,7 @@ _COMFY_ERROR: Exception | None = None
 # Extra LoRA filenames fetched at boot (one entry per slot, None when a
 # slot is not configured). Filled by _boot_comfy_bg.
 _EXTRA_LORA_NAMES: list = [None, None, None]
+_REF_ADAPTER_NAME: str | None = None
 _comfy_process: subprocess.Popen | None = None
 _client = ComfyClient(host=config.COMFY_HOST, port=config.COMFY_PORT)
 
@@ -107,7 +109,7 @@ def _boot_comfy_bg() -> None:
     ComfyUI, and wait for its HTTP server to answer. Runs on a background
     thread so request validation can overlap the boot, same pattern as the
     Qwen-Image worker."""
-    global _COMFY_ERROR, _comfy_process, _EXTRA_LORA_NAMES
+    global _COMFY_ERROR, _comfy_process, _EXTRA_LORA_NAMES, _REF_ADAPTER_NAME
     try:
         logger.info("Linking Model Cache snapshot into ComfyUI models/...")
         snapshot_root = link_model_cache(os.path.join(config.COMFY_DIR, "models"))
@@ -121,6 +123,10 @@ def _boot_comfy_bg() -> None:
         )
         if any(_EXTRA_LORA_NAMES):
             logger.info("Extra LoRAs ready: %s", _EXTRA_LORA_NAMES)
+        _REF_ADAPTER_NAME = download_ref_adapter(
+            os.path.join(config.COMFY_DIR, "models", "loras")
+        )
+        logger.info("Ref adapter: %s", _REF_ADAPTER_NAME)
 
         logger.info("Starting ComfyUI subprocess in %s", config.COMFY_DIR)
         comfy_args = [
@@ -218,6 +224,19 @@ def _run_job(job_id: str, params: dict) -> dict:
         for i in range(3)
     ]
 
+    ref_file = None
+    if params["mode"] == "ref":
+        if not _REF_ADAPTER_NAME:
+            raise InferenceError(
+                "Ref adapter is not available on this worker "
+                "(boot download failed or REF_ADAPTER_URL is empty)."
+            )
+        input_dir = os.path.join(config.COMFY_DIR, "input")
+        os.makedirs(input_dir, exist_ok=True)
+        ref_file = f"anima_ref_{job_id}.jpg"
+        with open(os.path.join(input_dir, ref_file), "wb") as f:
+            f.write(base64.b64decode(params["ref_images"][0].split(",", 1)[-1]))
+
     workflow = build_workflow(
         prompt=params["prompt"],
         negative_prompt=params["negative_prompt"],
@@ -230,6 +249,8 @@ def _run_job(job_id: str, params: dict) -> dict:
         scheduler=params["scheduler"],
         filename_prefix=f"anima/{job_id}",
         extra_loras=extra_loras,
+        ref_image=ref_file,
+        ref_adapter_name=_REF_ADAPTER_NAME,
     )
 
     client_id = new_client_id()
@@ -240,6 +261,12 @@ def _run_job(job_id: str, params: dict) -> dict:
         image_bytes = _client.fetch_output(prompt_id, OUTPUT_NODE_ID)
     except ComfyError as e:
         raise InferenceError(str(e))
+    finally:
+        if ref_file:
+            try:
+                os.remove(os.path.join(config.COMFY_DIR, "input", ref_file))
+            except OSError:
+                pass
     timings["inference_s"] = round(time.perf_counter() - t0, 3)
 
     t0 = time.perf_counter()
@@ -270,7 +297,8 @@ def _run_job(job_id: str, params: dict) -> dict:
         "seed": seed,
         "steps": params["steps"],
         "cfg_scale": params["cfg_scale"],
-        "checkpoint": unet_name(),
+        "mode": params["mode"],
+        "checkpoint": config.REF_CKPT if params["mode"] == "ref" else unet_name(),
         "variant": config.ANIMA_VARIANT,
         "model": config.model_tag(),
         "ignored_params": params["ignored_params"],

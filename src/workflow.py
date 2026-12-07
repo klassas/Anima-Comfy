@@ -67,11 +67,15 @@ def build_workflow(
     filename_prefix: str = "anima/job",
     extra_loras: list | None = None,
     shift: float | None = None,
+    ref_image: str | None = None,
+    ref_adapter_name: str | None = None,
 ) -> dict:
     """Returns the API-format graph: {node_id: {"class_type", "inputs"}}.
 
-    Text-to-image only — Anima's open release has no reference-image
-    input. shift defaults to config.ANIMA_SHIFT (0 = no
+    With ref_image (a filename already in ComfyUI's input dir) the
+    graph follows the Anima Ref Adapter v2 one-node workflow: base
+    v1.0 checkpoint, AnimaRefAdapter between the model branch and the
+    sampler. shift defaults to config.ANIMA_SHIFT (0 = no
     ModelSamplingAuraFlow node, the example.png graph).
     """
     if shift is None:
@@ -80,7 +84,10 @@ def build_workflow(
     nodes: dict[str, dict] = {
         "unet_loader": {
             "class_type": "UNETLoader",
-            "inputs": {"unet_name": unet_name(), "weight_dtype": "default"},
+            "inputs": {
+                "unet_name": config.REF_CKPT if ref_image else unet_name(),
+                "weight_dtype": "default",
+            },
         },
     }
 
@@ -113,6 +120,27 @@ def build_workflow(
             "inputs": {"model": model_ref, "shift": float(shift)},
         }
         model_ref = ["model_sampling", 0]
+
+    if ref_image:
+        nodes["ref_load"] = {
+            "class_type": "LoadImage",
+            "inputs": {"image": ref_image},
+        }
+        nodes["ref_adapter"] = {
+            "class_type": "AnimaRefAdapter",
+            "inputs": {
+                "model": model_ref,
+                "vae": ["vae_loader", 0],
+                "image": ["ref_load", 0],
+                "lora_name": ref_adapter_name or config.REF_ADAPTER_NAME,
+                "ref_guidance": config.REF_GUIDANCE,
+                "correction": "apg",
+                "strength": 1.0,
+                "ref_end": 1.0,
+                "ref_megapixels": 1.0,
+            },
+        }
+        model_ref = ["ref_adapter", 0]
 
     nodes.update({
         "clip_loader": {

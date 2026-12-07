@@ -144,7 +144,29 @@ EXTRA_LORA_URLS = [EXTRA_LORA_URL, EXTRA_LORA_URL_2, EXTRA_LORA_URL_3]
 # Fields the app may send that this worker accepts and drops: `workflow`
 # is the placeholder asset the app ships for third-party endpoints —
 # this worker builds its graph in code (src/workflow.py).
-IGNORED_PARAMS = ("workflow",)
+IGNORED_PARAMS = ("workflow", "image_url")
+
+# -- Reference adapter (I2I, aki 2026-12-08) ──────────────────────────────
+# Anima itself is text-to-image only; reference-image character transfer
+# comes from the community Anima Ref Adapter v2 (ElectronGirl /
+# ArcAnima), whose custom node the Dockerfile installs. The adapter was
+# trained on Anima base v1.0, so reference jobs switch the checkpoint
+# to base (already in the slim repo) with the author's recipe
+# (30 steps, CFG 4.5, er_sde/simple, ref_guidance 4.5 + APG); plain
+# text jobs keep the endpoint's configured checkpoint (Turbo).
+# Weights are fetched at boot, best-effort. REF_ADAPTER_URL="" disables.
+REF_ADAPTER_NAME = os.getenv(
+    "REF_ADAPTER_NAME", "anima_ref_adapter_v2_r64.safetensors"
+)
+REF_ADAPTER_URL = os.getenv(
+    "REF_ADAPTER_URL",
+    "https://huggingface.co/ElectronGirl/anima-ref-adapter/resolve/main/"
+    "anima_ref_adapter_v2_r64.safetensors",
+)
+REF_CKPT = CKPT_FILES["base"]
+REF_STEPS = int(os.getenv("REF_STEPS", "30"))
+REF_CFG_SCALE = float(os.getenv("REF_CFG_SCALE", "4.5"))
+REF_GUIDANCE = float(os.getenv("REF_GUIDANCE", "4.5"))
 
 # -- S3 / object storage ──────────────────────────────────────────────────────
 S3_ENDPOINT = os.getenv("S3_ENDPOINT", "")

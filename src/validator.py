@@ -3,9 +3,10 @@
 The field set mirrors the Qwen-Image worker's contract where it
 applies (prompt / negative_prompt / width / height / steps / seed /
 sampler_name / scheduler, plus the LoRA strengths and the `output`
-block), minus every image input: Anima's open release is
-text-to-image only, so image_url / image_base64 / ref_images are not
-accepted here at all. The guidance value is read from `cfg` (the
+block). Reference mode (aki, 2026-12-08): `ref_images` with one
+{"base64": data URL} entry (or a single `image_base64`) switches the
+job to the community Anima Ref Adapter route; `image_url` is accepted
+and dropped. The guidance value is read from `cfg` (the
 name the task contract uses) or `cfg_scale` (the name the app sends
 to the Qwen worker) — `cfg` wins when both are present.
 """
@@ -45,7 +46,28 @@ def validate_input(inp: dict) -> dict:
             f"negative_prompt exceeds max length ({config.MAX_PROMPT_LENGTH} chars).",
         )
 
-    steps = inp.get("steps", config.DEFAULT_STEPS)
+    ref_images = []
+    raw_refs = inp.get("ref_images")
+    if raw_refs is not None:
+        if not isinstance(raw_refs, list) or len(raw_refs) > 1:
+            raise ValidationError(
+                "ref_images must be a list with at most 1 image.",
+            )
+        for entry in raw_refs:
+            data = entry.get("base64") if isinstance(entry, dict) else entry
+            if not isinstance(data, str) or not data:
+                raise ValidationError(
+                    "each ref_images entry must carry a base64 image.",
+                )
+            ref_images.append(data)
+    if not ref_images and isinstance(inp.get("image_base64"), str) \
+            and inp["image_base64"]:
+        ref_images = [inp["image_base64"]]
+    ref_mode = bool(ref_images)
+
+    steps = inp.get(
+        "steps", config.REF_STEPS if ref_mode else config.DEFAULT_STEPS
+    )
     if not isinstance(steps, int) or isinstance(steps, bool) \
             or steps < 1 or steps > config.MAX_STEPS:
         raise ValidationError(
@@ -53,7 +75,13 @@ def validate_input(inp: dict) -> dict:
             hint=f"You sent steps={steps!r}.",
         )
 
-    cfg_scale = inp.get("cfg", inp.get("cfg_scale", config.DEFAULT_CFG_SCALE))
+    cfg_scale = inp.get(
+        "cfg",
+        inp.get(
+            "cfg_scale",
+            config.REF_CFG_SCALE if ref_mode else config.DEFAULT_CFG_SCALE,
+        ),
+    )
     if not isinstance(cfg_scale, (int, float)) or isinstance(cfg_scale, bool) \
             or cfg_scale < 0 or cfg_scale > 20:
         raise ValidationError(
@@ -133,6 +161,8 @@ def validate_input(inp: dict) -> dict:
     ignored = [p for p in config.IGNORED_PARAMS if p in inp]
 
     return {
+        "mode": "ref" if ref_mode else "t2i",
+        "ref_images": ref_images,
         "prompt": prompt,
         "negative_prompt": negative_prompt,
         "steps": steps,

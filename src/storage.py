@@ -168,6 +168,19 @@ def _download_lora_from_url(url: str, dest_dir: str) -> str:
     return name
 
 
+def download_ref_adapter(dest_dir: str) -> str | None:
+    """Fetch the Anima Ref Adapter weights (config.REF_ADAPTER_URL).
+    Returns the local filename, or None when disabled/failed —
+    reference jobs then error clearly, text jobs are unaffected."""
+    if not config.REF_ADAPTER_URL:
+        return None
+    try:
+        return _download_lora_from_url(config.REF_ADAPTER_URL, dest_dir)
+    except Exception:
+        logger.exception("Ref adapter download failed; reference mode disabled")
+        return None
+
+
 def download_extra_loras(dest_dir: str) -> list:
     """Fetch every configured extra LoRA (config.EXTRA_LORAS /
     config.EXTRA_LORA_URLS) into dest_dir (ComfyUI's models/loras).
