@@ -60,6 +60,15 @@ assert torch.version.cuda and torch.version.cuda.startswith('13'), torch.version
 # This worker's own deps (runpod, requests, websocket-client for
 # src/comfy_client.py, boto3 for src/storage.py) — separate from whatever
 # comfy-cli installed into the same environment for ComfyUI itself.
+# Anima Ref Adapter custom node (reference-image I2I, aki 2026-12-08),
+# pinned to the commit verified against src/workflow.py's graph.
+ARG ANIMA_REF_ADAPTER_COMMIT=f02d54dd34593b4d4ce27b38de2a996049aeac58
+RUN git clone https://github.com/ArcAnima/ComfyUI-Anima-Ref-Adapter.git \
+        ${COMFY_DIR}/custom_nodes/ComfyUI-Anima-Ref-Adapter && \
+    git -C ${COMFY_DIR}/custom_nodes/ComfyUI-Anima-Ref-Adapter \
+        checkout ${ANIMA_REF_ADAPTER_COMMIT} && \
+    test -f ${COMFY_DIR}/custom_nodes/ComfyUI-Anima-Ref-Adapter/__init__.py
+
 COPY requirements.txt .
 RUN python -m pip install --no-cache-dir --timeout 180 --retries 5 \
     -r requirements.txt
@@ -113,6 +122,13 @@ p = validate_input({'prompt': 'x', 'cfg': 2.5}); \
 assert p['cfg_scale'] == 2.5, p; \
 p = validate_input({'prompt': 'x', 'cfg_scale': 3.5, 'cfg': 2.0}); \
 assert p['cfg_scale'] == 2.0, p; \
+p = validate_input({'prompt': 'x', 'ref_images': [{'base64': 'AAAA'}]}); \
+assert p['mode'] == 'ref' and p['steps'] == 30 and p['cfg_scale'] == 4.5, p; \
+wf = build_workflow(prompt='ref', ref_image='ref.jpg'); \
+assert wf['unet_loader']['inputs']['unet_name'] == 'anima-base-v1.0.safetensors', wf['unet_loader']; \
+assert wf['ref_adapter']['class_type'] == 'AnimaRefAdapter', wf['ref_adapter']; \
+assert wf['ref_adapter']['inputs']['ref_guidance'] == 4.5, wf['ref_adapter']; \
+assert wf['sampler']['inputs']['model'] == ['ref_adapter', 0], wf['sampler']; \
 p = validate_input({'prompt': 'x', 'width': 896, 'height': 1152}); \
 assert (p['width'], p['height']) == (896, 1152), p; \
 print(f'All imports OK (tag={MODEL_TAG} model={model_tag()} repo={HF_REPO} comfy_dir={COMFY_DIR} ckpt={ANIMA_CKPT})')"
